@@ -10,6 +10,7 @@ import { JumperFeeStart, JumperIntegrators } from "../lifi/feeSources";
 const SwapFee = 'Swap Fees';
 const BridgeFee = 'Bridge Fees';
 const DirectFee = 'Direct Integration Fees';
+const OndoFee = 'Ondo Fee Share';
 
 // LI.FI API 'LIFI Fixed Fee' leg, equal to FeesForwarded per tx on EVM. Fee wallets: solana 34FKjAdVcTax2DHqV2XnbXa9J3zmyKcFuFKWbcmgxjgm,
 // bitcoin bc1qn2cstnjlvhxf60j3ujeyq0h0rqc7kklap8j94g, sui 0x90efcc7705e4b7753d79ae6c7430b9cb91c40ff281bc259c82f537f60be268a6
@@ -110,6 +111,27 @@ const addDirectFees = async (options: FetchOptions, category: 'swap' | 'bridge',
   }), DirectFee);
 };
 
+// Ondo pays Jumper its share of the fees on Ondo trades made through Jumper in bulk, in USDC, without a report per trade
+// (confirmed by the Jumper team), so a payment is counted on the day it is received. The sender also pays addresses that
+// are not Jumper's, and these Jumper wallets also receive other funds: only transfers between the two are counted.
+// e.g. Arbitrum 0x2b9f33261fafd3a4ccdea21d5fee6843dcd6290bcaef9687632feae498f91047
+const OndoPayer = '0x5b3593e984bca50d9ed0680b90394f213e7dd9ed';
+const OndoFeeWallets = [
+  '0x767c98a730e584bcaa9e2f1bd6d125880cd1b8f4',
+  '0xf88b8091c491a8dbdef2d4911381fa8dd8403ef9',
+  '0x731cd22402e8159d109c744e2be89568a373a982',
+];
+const OndoFeeTokens: Record<string, string> = {
+  [CHAIN.ETHEREUM]: ADDRESSES.ethereum.USDC,
+  [CHAIN.ARBITRUM]: ADDRESSES.arbitrum.USDC_CIRCLE,
+};
+
+const addOndoFees = async (options: FetchOptions, dailyFees: Balances) => {
+  const token = OndoFeeTokens[options.chain];
+  if (!token || options.dateString < DirectFeeStart) return;
+  dailyFees.add(await addTokensReceived({ options, targets: OndoFeeWallets, fromAddressFilter: OndoPayer, tokens: [token] }), OndoFee);
+};
+
 const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const blacklist = new Set((DefaultDexTokensBlacklisted[options.chain] ?? []).map((token) => token.toLowerCase()));
@@ -136,6 +158,7 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
   }
 
   await addDirectFees(options, category, dailyFees);
+  if (category === 'swap') await addOndoFees(options, dailyFees);
 
   return { dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 };
@@ -162,14 +185,17 @@ export const createJumperFeeAdapter = (category: 'swap' | 'bridge'): SimpleAdapt
     Fees: {
       [label]: `Jumper platform fees on ${product}.`,
       [DirectFee]: `Fees on ${product} from providers Jumper integrates directly, counted when they reach Jumper's fee wallet, without Jumper's own transfers between chains.`,
+      ...(category === 'swap' && { [OndoFee]: "Jumper's share of the fees on Ondo trades made through Jumper, paid in bulk by Ondo and counted when received." }),
     },
     Revenue: {
       [label]: `Jumper platform fees on ${product}.`,
       [DirectFee]: `Fees on ${product} from providers Jumper integrates directly, counted when they reach Jumper's fee wallet, without Jumper's own transfers between chains.`,
+      ...(category === 'swap' && { [OndoFee]: "Jumper's share of the fees on Ondo trades made through Jumper, paid in bulk by Ondo and counted when received." }),
     },
     ProtocolRevenue: {
       [label]: `Jumper platform fees on ${product}.`,
       [DirectFee]: `Fees on ${product} from providers Jumper integrates directly, counted when they reach Jumper's fee wallet, without Jumper's own transfers between chains.`,
+      ...(category === 'swap' && { [OndoFee]: "Jumper's share of the fees on Ondo trades made through Jumper, paid in bulk by Ondo and counted when received." }),
     },
   },
   };
