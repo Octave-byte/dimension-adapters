@@ -27,9 +27,10 @@ const EXTENDED_BUILDER_NAME = "JUMPER";
 const EXTENDED_BUILDER_FEE_RATE = 0.00025;
 const EXTENDED_BUILDER_FEES_LABEL = "Extended Builder Fees";
 
-// Ondo pays Jumper its share of the fees on Ondo perps traded through Jumper in bulk, in USDC, without a report per trade
-// (confirmed by the Jumper team), so a payment is counted on the day it is received. The sender also pays addresses that
-// are not Jumper's, and these Jumper wallets also receive other funds: only transfers between the two are counted.
+// Ondo pays Jumper its share of the fees on Ondo perps traded through Jumper in bulk, in USDC (confirmed by the Jumper
+// team). Per-trade data is only available through a private API, so a payment is counted on the day it is received. The
+// sender also pays addresses that are not Jumper's, and these Jumper wallets also receive other funds: only transfers
+// between the two are counted.
 // e.g. Arbitrum 0x2b9f33261fafd3a4ccdea21d5fee6843dcd6290bcaef9687632feae498f91047
 const ONDO_PAYER = "0x5b3593e984bca50d9ed0680b90394f213e7dd9ed";
 const ONDO_FEE_WALLETS = [
