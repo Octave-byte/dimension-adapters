@@ -115,6 +115,7 @@ const addDirectFees = async (options: FetchOptions, category: 'swap' | 'bridge',
 // (confirmed by the Jumper team), so a payment is counted on the day it is received. The sender also pays addresses that
 // are not Jumper's, and these Jumper wallets also receive other funds: only transfers between the two are counted.
 // e.g. Arbitrum 0x2b9f33261fafd3a4ccdea21d5fee6843dcd6290bcaef9687632feae498f91047
+const OndoFeeStart = '2026-10-01';
 const OndoPayer = '0x5b3593e984bca50d9ed0680b90394f213e7dd9ed';
 const OndoFeeWallets = [
   '0x767c98a730e584bcaa9e2f1bd6d125880cd1b8f4',
@@ -128,7 +129,7 @@ const OndoFeeTokens: Record<string, string> = {
 
 const addOndoFees = async (options: FetchOptions, dailyFees: Balances) => {
   const token = OndoFeeTokens[options.chain];
-  if (!token || options.dateString < DirectFeeStart) return;
+  if (!token || options.dateString < OndoFeeStart) return;
   dailyFees.add(await addTokensReceived({ options, targets: OndoFeeWallets, fromAddressFilter: OndoPayer, tokens: [token] }), OndoFee);
 };
 
