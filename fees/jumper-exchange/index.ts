@@ -1,11 +1,10 @@
 import { Balances } from "@defillama/sdk";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import ADDRESSES from "../../helpers/coreAssets.json";
-import { getJumperSweepTxs, getJumperWalletFees, JUMPER_FEE_WALLETS } from "../../helpers/aggregators/jumper";
 import { fetchTransfersFromLIFIAPI, LifiDiamonds, LifiFeeCollectors, LifiTransfer } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 import { DefaultDexTokensBlacklisted } from "../../helpers/lists";
-import { getETHReceived, nullAddress } from "../../helpers/token";
+import { addTokensReceived, getETHReceived } from "../../helpers/token";
 import { JumperFeeStart, JumperIntegrators } from "../lifi/feeSources";
 
 const SwapFee = 'Swap Fees';
@@ -38,33 +37,77 @@ const getJumperTransfers = (start: number, end: number): Promise<LifiTransfer[]>
   return jumperTransfers.get(key)!;
 };
 
-// Providers Jumper integrates directly (not through LI.FI) pay its fee to the direct fee wallet, so these fees are not in
-// the LI.FI API.
+// Providers Jumper integrates directly (not through LI.FI) pay its fee to this wallet, supplied by the Jumper team, so these
+// fees are not in the LI.FI API. Only transfers from the providers' own payer contracts are counted.
+const DirectFeeWallet = '0xfeb7cda5629ad2ef4e55725e18385e625879fd74';
 const DirectFeeStart = '2026-12-01';
-const DirectFeeChains: string[] = [CHAIN.BASE, CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.ROBINHOOD, CHAIN.HYPERLIQUID, CHAIN.AVAX, CHAIN.POLYGON];
-// Arbitrum is where the collected fees are swept to as USDC, so only native tokens are counted there
-const DirectNativeFeeChains: string[] = [...DirectFeeChains, CHAIN.ARBITRUM];
-// Relay pays its app fees (https://api.relay.link/app-fees/<wallet>/claims) from its solver, in USDC: listed under
-// bridges, every other provider under swaps
+
+// Relay pays its app fees from its solver, in USDC (https://api.relay.link/app-fees/<wallet>/claims),
+// e.g. Base 0x46ae0b1a99cee0f86d04b8679445d512eb34c30b420c3d82f903d23ba0d4e9fa
 const RelaySolver = '0xf70da97812cb96acdf810712aa562db8dfa3dbef';
+// Velora Delta, same address on every chain it is on, e.g. Ethereum 0x879d5f76b6c3368134f0a8efe6759e690471024af4ccaf4b2a9ec73794c15a47
+const VeloraDelta = '0x0000000000bbf5c5fd284e657f01bd000933c96d';
+// CoW Protocol pays partner fees weekly, in the native token, from its "Solver payouts" Safe
+// (https://docs.cow.fi/governance/multisigs), e.g. Ethereum 0xdecb26f2b89dbca57957fb38dff5d93fdb4d50b5637c4ea3b2cc988989bd97f3
+const CowPayoutSafe = '0xa03be496e67ec29bc62f01a428683d7f9c204930';
+// and, on Arbitrum and Polygon, from a Safe with the same owners (on Polygon 0xa03be496 is an unrelated Safe),
+// e.g. Arbitrum 0x0640ebe82ff735ac26a9bbfd5916c23721880d9b293343e9b0502981b2c18245
+const CowPayoutSafeArbitrumPolygon = '0x66331f0b9cb30d38779c786bda5a3d57d12fba50';
+// Tycho Router V3, e.g. Base 0x8bfab11e3008ce50a6a13c3da55d24a0ea9ed81524351f80a36d15e4566d958f
+const TychoRouterBase = '0xd374c00614f95492d816b5957e3797ce3f0c445c';
+// e.g. Ethereum 0x3b5c7f22449a0db360ce408a82360181f59acceaa0b0c56e5b633e83fdd1bd21
+const TychoRouterEthereum = '0xe41c726421007e133a59365432fe886a73b45126';
+
+// Relay is a bridge, the other providers are swaps
+const DirectFeePayers: Record<'swap' | 'bridge', Record<string, string[]>> = {
+  bridge: { [CHAIN.BASE]: [RelaySolver] },
+  swap: {
+    [CHAIN.ETHEREUM]: [VeloraDelta, CowPayoutSafe, TychoRouterEthereum],
+    [CHAIN.BASE]: [VeloraDelta, CowPayoutSafe, TychoRouterBase],
+    [CHAIN.BSC]: [VeloraDelta, CowPayoutSafe],
+    [CHAIN.ROBINHOOD]: [VeloraDelta, CowPayoutSafe],
+    [CHAIN.HYPERLIQUID]: [VeloraDelta],
+    [CHAIN.AVAX]: [CowPayoutSafe],
+    [CHAIN.ARBITRUM]: [VeloraDelta, CowPayoutSafeArbitrumPolygon],
+    [CHAIN.POLYGON]: [VeloraDelta, CowPayoutSafeArbitrumPolygon],
+  },
+};
+
+// Jumper swaps and bridges the collected fees back to the same wallet through LI.FI, which can route through these same
+// providers: the transactions of those transfers, on both ends, are not fees. A bridge can land in a later window than it
+// was sent in, hence the one-day lookback.
+const sweepTxs = new Map<string, Promise<Set<string>>>();
+const getSweepTxs = (start: number, end: number): Promise<Set<string>> => {
+  const key = `${start}-${end}`;
+  if (!sweepTxs.has(key)) {
+    if (sweepTxs.size >= 24) sweepTxs.delete(sweepTxs.keys().next().value!);
+    sweepTxs.set(key, fetchTransfersFromLIFIAPI(start - 24 * 3600, end, [], undefined, DirectFeeWallet)
+      .then((transfers) => new Set(transfers.flatMap((transfer) => [transfer.sending.txHash, transfer.receiving.txHash])
+        .filter((hash) => hash !== undefined).map((hash) => hash.toLowerCase())))
+      .catch((error) => {
+        sweepTxs.delete(key);
+        throw error;
+      }));
+  }
+  return sweepTxs.get(key)!;
+};
 
 const addDirectFees = async (options: FetchOptions, category: 'swap' | 'bridge', dailyFees: Balances) => {
-  if (options.dateString < DirectFeeStart) return;
-  const wallet = JUMPER_FEE_WALLETS.direct;
-  if (DirectFeeChains.includes(options.chain)) {
-    // mints are CCTP bridges of already collected fees
-    dailyFees.add(await getJumperWalletFees(options, wallet, (from) => from !== nullAddress && (from === RelaySolver) === (category === 'bridge')), DirectFee);
-  }
-  if (category === 'swap' && DirectNativeFeeChains.includes(options.chain)) {
-    const sweeps = await getJumperSweepTxs(wallet, options.startTimestamp, options.endTimestamp);
-    dailyFees.add(await getETHReceived({
-      options,
-      target: wallet,
-      notFromSenders: [...Object.values(JUMPER_FEE_WALLETS), LifiDiamonds[options.chain].id],
-      notTxFromSenders: Object.values(JUMPER_FEE_WALLETS),
-      notInTxs: [...sweeps].filter((hash) => /^0x[0-9a-f]{64}$/.test(hash)),
-    }), DirectFee);
-  }
+  const payers = DirectFeePayers[category][options.chain];
+  if (!payers || options.dateString < DirectFeeStart) return;
+  const sweeps = await getSweepTxs(options.startTimestamp, options.endTimestamp);
+  dailyFees.add(await addTokensReceived({
+    options,
+    target: DirectFeeWallet,
+    logFilter: (log) => payers.includes(log.from) && !sweeps.has(String(log.transactionHash).toLowerCase()),
+  }), DirectFee);
+  // Relay only pays in USDC, and Allium's HyperEVM tables are not available
+  if (category === 'swap' && options.chain !== CHAIN.HYPERLIQUID) dailyFees.add(await getETHReceived({
+    options,
+    target: DirectFeeWallet,
+    fromSenders: payers,
+    notInTxs: [...sweeps].filter((hash) => /^0x[0-9a-f]{64}$/.test(hash)),
+  }), DirectFee);
 };
 
 const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => {
