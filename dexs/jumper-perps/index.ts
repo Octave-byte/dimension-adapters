@@ -22,6 +22,10 @@ const HL_BUILDER_ADDRESSES: BuilderAddressConfig[] = [
 const HL_BUILDER_FEES_LABEL = "Hyperliquid Builder Code Fees";
 
 const EXTENDED_BUILDER_NAME = "JUMPER";
+// 2.5 bps builder fee on Extended volume (rate supplied by the Jumper team): the public dashboard only reports the volume
+// and Extended's own trading fees
+const EXTENDED_BUILDER_FEE_RATE = 0.00025;
+const EXTENDED_BUILDER_FEES_LABEL = "Extended Builder Fees";
 
 // Ondo pays Jumper its share of the fees on Ondo perps traded through Jumper in bulk, in USDC, without a report per trade
 // (confirmed by the Jumper team), so a payment is counted on the day it is received. The sender also pays addresses that
@@ -56,9 +60,10 @@ const fetch = async (options: FetchOptions) => {
   }
 
   if (venue === "extended") {
-    // volume only: the dashboard's fees are Extended's own trading fees, not Jumper's builder fee
-    const { dailyVolume } = await fetchBuilderData({ options, builderNames: [EXTENDED_BUILDER_NAME] });
-    return { dailyVolume };
+    const data = await fetchBuilderData({ options, builderNames: [EXTENDED_BUILDER_NAME], builderFeeRate: EXTENDED_BUILDER_FEE_RATE });
+    const dailyFees = options.createBalances();
+    dailyFees.add(data.dailyFees, EXTENDED_BUILDER_FEES_LABEL);
+    return { dailyVolume: data.dailyVolume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
   }
 
   let dailyVolume, dailyFees;
@@ -81,7 +86,7 @@ const adapter: SimpleAdapter = {
   doublecounted: true, // the trades are already counted in the Hyperliquid, Lighter and Extended listings
   methodology: {
     Volume: "Notional volume of perpetual trades placed through Jumper on Hyperliquid, Lighter and Extended.",
-    Fees: "Builder code fees on Hyperliquid and partner fees on Lighter, paid by users on perpetual trades placed through Jumper. Extended is counted for volume only, as its builder dashboard reports Extended's own fees rather than Jumper's. Also Jumper's share of the fees on Ondo perps traded through Jumper, which Ondo pays in bulk, counted when received.",
+    Fees: "Builder code fees on Hyperliquid, partner fees on Lighter and builder fees on Extended (2.5 bps of volume), paid by users on perpetual trades placed through Jumper. Also Jumper's share of the fees on Ondo perps traded through Jumper, which Ondo pays in bulk, counted when received.",
     Revenue: "All builder code and partner fees on perpetual trades placed through Jumper, and its share of Ondo's fees, kept by Jumper.",
     ProtocolRevenue: "All builder code and partner fees on perpetual trades placed through Jumper, and its share of Ondo's fees, sent to Jumper.",
   },
@@ -89,16 +94,19 @@ const adapter: SimpleAdapter = {
     Fees: {
       [HL_BUILDER_FEES_LABEL]: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Jumper.",
       [LIGHTER_PARTNER_FEES_LABEL]: "Partner fees paid by users on Lighter perpetual trades placed through Jumper.",
+      [EXTENDED_BUILDER_FEES_LABEL]: "Builder fees paid by users on Extended perpetual trades placed through Jumper, 2.5 bps of volume.",
       [ONDO_FEES_LABEL]: "Jumper's share of the fees on Ondo perps traded through Jumper, paid in bulk by Ondo and counted when received.",
     },
     Revenue: {
       [HL_BUILDER_FEES_LABEL]: "Hyperliquid builder code fees, kept by Jumper.",
       [LIGHTER_PARTNER_FEES_LABEL]: "Lighter partner fees, kept by Jumper.",
+      [EXTENDED_BUILDER_FEES_LABEL]: "Extended builder fees, kept by Jumper.",
       [ONDO_FEES_LABEL]: "Share of Ondo's fees, kept by Jumper.",
     },
     ProtocolRevenue: {
       [HL_BUILDER_FEES_LABEL]: "Hyperliquid builder code fees, sent to Jumper.",
       [LIGHTER_PARTNER_FEES_LABEL]: "Lighter partner fees, sent to Jumper.",
+      [EXTENDED_BUILDER_FEES_LABEL]: "Extended builder fees, sent to Jumper.",
       [ONDO_FEES_LABEL]: "Share of Ondo's fees, sent to Jumper.",
     },
   },
